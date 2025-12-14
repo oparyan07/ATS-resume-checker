@@ -1,0 +1,56 @@
+-- Create tables manually if needed
+CREATE TABLE IF NOT EXISTS candidates (
+    id BIGSERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    file_path VARCHAR(500),
+    status VARCHAR(50) NOT NULL DEFAULT 'PROCESSING',
+    uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS resume_analyses (
+    id BIGSERIAL PRIMARY KEY,
+    candidate_id BIGINT NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+    raw_text TEXT,
+    ats_score INTEGER CHECK (ats_score >= 0 AND ats_score <= 100),
+    analysis_json JSONB,
+    analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    ai_model_used VARCHAR(100)
+);
+
+-- Create indexes for performance
+CREATE INDEX idx_candidates_email ON candidates(email);
+CREATE INDEX idx_analyses_candidate_id ON resume_analyses(candidate_id);
+CREATE INDEX idx_analyses_score ON resume_analyses(ats_score DESC);
+CREATE INDEX idx_analyses_json_gin ON resume_analyses USING GIN (analysis_json);
+
+-- Create function for JSON search
+CREATE OR REPLACE FUNCTION search_resumes_by_skill(skill_text TEXT)
+RETURNS TABLE (
+    analysis_id BIGINT,
+    candidate_name VARCHAR(255),
+    ats_score INTEGER,
+    found_in TEXT
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT 
+        ra.id,
+        c.name,
+        ra.ats_score,
+        CASE 
+            WHEN ra.raw_text ILIKE '%' || skill_text || '%' THEN 'raw_text'
+            WHEN ra.analysis_json @> jsonb_build_object('present_keywords', jsonb_build_array(skill_text)) 
+                THEN 'present_keywords'
+            WHEN ra.analysis_json @> jsonb_build_object('missing_keywords', jsonb_build_array(skill_text)) 
+                THEN 'missing_keywords'
+            ELSE 'other'
+        END as found_in
+    FROM resume_analyses ra
+    JOIN candidates c ON ra.candidate_id = c.id
+    WHERE ra.raw_text ILIKE '%' || skill_text || '%'
+       OR ra.analysis_json @> jsonb_build_object('present_keywords', jsonb_build_array(skill_text))
+       OR ra.analysis_json @> jsonb_build_object('missing_keywords', jsonb_build_array(skill_text))
+    ORDER BY ra.ats_score DESC;
+END;
+$$ LANGUAGE plpgsql;
